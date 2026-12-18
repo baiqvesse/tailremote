@@ -6,7 +6,7 @@ Each release section is the single source of truth for GitHub Release notes (ext
 ## v2.3.0 (2026-12-18)
 
 ### Highlights (fork: 远程客户 mode)
-- **Remote-client direct connect (ID + passcode)**: client hosts advertise an alias ID and passcode (QR included) and register `ID -> URL` in `manifest.json`; the controller launcher (`web/launcher.js`) lists clients and connects via `{url}/t/{token}` — clients need no Tailscale, multiple clients supported.
+- **Remote-client direct connect (ID + passcode)**: client hosts advertise an alias ID and passcode (QR included) and register `ID -> URL` in `manifest.json`; the controller launcher (`web/launcher.js`) lists clients and connects via `{url}/t/{token}` - clients need no Tailscale, multiple clients supported.
 - **STUN srflx ICE candidates on bare public internet**: `tailrtc_set_stun_servers` plus srflx candidate collection/broadcast with periodic probe and keepalive; fixes the "ICE stuck in `checking`" case behind plain DNAT. Verified end-to-end: srflx `27.181.30.163:58451`, `iceState=connected`, 60 fps HEVC.
 - **CN-friendly STUN default**: `directNetwork.stunServer` = `stun.chat.bilibili.com:3478` (Google / Cloudflare / Tencent / university STUN servers all unreachable on a China Telecom line).
 - **ID + passcode exposure in Panel and CLI**: `/api/direct` and `/manifest.json` host routes; `direct on --stun HOST:PORT`; Panel shows ID / code / QR.
