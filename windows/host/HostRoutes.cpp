@@ -662,6 +662,19 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
     srv.Get("/", serveIndexHtml);
     srv.Get("/index.html", serveIndexHtml);
     srv.Get("/display/{id}", serveIndexHtml);
+    // M2: manifest.json(ID→URL 登记表)——C(M3) launcher 查表侧同 schema。
+    srv.Get("/manifest.json", [&](const Req& r, Res& res){
+        DirectConfig snap;
+        {
+            std::lock_guard lock(mutex);
+            snap = directCfg;
+        }
+        auto doc = MutJsonDoc::object();
+        writeHostManifest(doc.root(), snap);
+        res.set_header("Access-Control-Allow-Origin", "*");
+        res.set_header("Cache-Control", "no-store");
+        reply(res, doc);
+    });
     srv.mount(web);
 }
 } // namespace tv::host_detail

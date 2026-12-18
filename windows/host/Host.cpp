@@ -366,6 +366,13 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     return replyError(res, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", 400);
                 next.port = static_cast<uint16_t>(p);
             }
+            // M2: ID 别名＋STUN 服务器——CLI(--alias/--stun) 与 Panel 经 POST /api/direct 设置。
+            if (body["alias"].isString()) next.alias = normalizeDirectAlias(body.str("alias"));
+            if (body["stunServer"].isString()) {
+                next.stunServer = body.str("stunServer");
+                if (parseStunServerList(next.stunServer).empty())
+                    next.stunServer = DirectConfig::kDefaultStunServer;
+            }
             if (body.boolean("rotateToken", false) || (next.enabled && next.token.empty())) {
                 std::string tokErr;
                 next.token = generateDirectToken(&tokErr);

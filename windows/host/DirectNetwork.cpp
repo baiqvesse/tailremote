@@ -157,6 +157,9 @@ DirectConfig loadDirectConfig() {
     int port = sub.i32("port", int(DirectConfig::kDefaultPort));
     cfg.port = isValidDirectPort(port) ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;
     cfg.token = sub.str("token");
+    cfg.alias = normalizeDirectAlias(sub.str("alias"));
+    cfg.stunServer = sub.str("stunServer");
+    if (cfg.stunServer.empty()) cfg.stunServer = DirectConfig::kDefaultStunServer;
     return cfg;
 }
 
@@ -165,9 +168,11 @@ bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
         auto sub = root.addObj("directNetwork");
         sub.set("enabled", cfg.enabled)
            .set("port", cfg.port)
+           .set("token", cfg.token)
+           .set("alias", cfg.alias)
+           .set("stunServer", cfg.stunServer);
            .set("token", cfg.token);
     }, err);
-}
 
 std::vector<DirectInterface> listDirectInterfaces() {
     ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
@@ -279,9 +284,164 @@ std::string directQRURL(const std::string& ip, uint16_t port, const std::string&
     return directShareURL(ip, port, token);
 }
 
+// ---- M2: ID 别名 / STUN / manifest ----
+namespace {
+
+// 当前 UTC 时间 ISO-8601("2026-12-18T09:00:00Z")，manifest updated 字段用。
+std::string currentIso8601Utc() {
+    FILETIME ft{};
+    GetSystemTimePreciseAsFileTime(&ft);
+    ULONGLONG ticks = (static_cast<ULONGLONG>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    constexpr ULONGLONG k1601To1970 = 116444736000000000ULL;
+    if (ticks < k1601To1970) ticks = k1601To1970;
+    const ULONGLONG secs = (ticks - k1601To1970) / 10000000ULL;
+    const ULONGLONG days = secs / 86400ULL;
+    const ULONGLONG rem = secs % 86400ULL;
+    // Howard Hinnant civil-from-days。
+    const ULONGLONG z = days + 719468ULL;
+    const ULONGLONG era = z / 146097ULL;
+    const ULONGLONG doe = z - era * 146097ULL;
+    const ULONGLONG yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365ULL;
+    const ULONGLONG y = yoe + era * 400ULL;
+    const ULONGLONG doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const ULONGLONG mp = (5 * doy + 2) / 153ULL;
+    const ULONGLONG d = doy - (153 * mp + 2) / 5 + 1;
+    const ULONGLONG m = mp < 10 ? mp + 3 : mp - 9;
+    const ULONGLONG year = m <= 2 ? y + 1 : y;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%04llu-%02llu-%02lluT%02llu:%02llu:%02lluZ",
+                  year, m, d, rem / 3600, (rem / 60) % 60, rem % 60);
+    return buf;
+}
+
+// 可选静态登记表：%ProgramData%\TailRemote\manifest.json(预置其它客户机条目)。
+std::string readStaticManifestText() {
+    wchar_t dir[MAX_PATH]{};
+    const DWORD len = GetEnvironmentVariableW(L"ProgramData", dir, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) return {};
+    const std::wstring path = std::wstring(dir) + L"\\TailRemote\\manifest.json";
+    const HANDLE f = CreateFileW(path.c_str(), GENERIC_READ,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return {};
+    std::string out;
+    char buf[4096];
+    DWORD got = 0;
+    while (out.size() < 64 * 1024 && ReadFile(f, buf, sizeof(buf), &got, nullptr) && got > 0)
+        out.append(buf, got);
+    CloseHandle(f);
+    return out;
+}
+
+} // namespace
+
+std::string normalizeDirectAlias(std::string_view raw) {
+    std::string out;
+    for (unsigned char c : raw) {
+        if (out.size() >= 32) break;
+        const bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if (allowed) {
+            out.push_back(static_cast<char>(c));
+        } else if (!out.empty() && out.back() != '-') {
+            out.push_back('-');
+        }
+    }
+    while (!out.empty() && out.back() == '-') out.pop_back();
+    return out;
+}
+
+std::string effectiveDirectAlias(const DirectConfig& cfg) {
+    const std::string alias = normalizeDirectAlias(cfg.alias);
+    if (!alias.empty()) return alias;
+    wchar_t name[MAX_PATH]{};
+    DWORD len = MAX_PATH;
+    if (GetComputerNameW(name, &len) && len > 0 && len < MAX_PATH)
+        return normalizeDirectAlias(wideToUtf8(name));
+    return {};
+}
+
+std::vector<std::string> parseStunServerList(std::string_view csv) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (start <= csv.size()) {
+        size_t end = csv.find_first_of(",; \t\r\n", start);
+        if (end == std::string_view::npos) end = csv.size();
+        std::string_view item = csv.substr(start, end - start);
+        while (!item.empty() && (item.front() == ' ' || item.front() == '\t')) item.remove_prefix(1);
+        while (!item.empty() && (item.back() == ' ' || item.back() == '\t')) item.remove_suffix(1);
+        if (!item.empty()) out.emplace_back(item);
+        if (end == csv.size()) break;
+        start = end + 1;
+    }
+    return out;
+}
+
+std::string normalizeManifestURL(std::string_view url) {
+    std::string_view t = url;
+    while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
+    while (!t.empty() && (t.back() == ' ' || t.back() == '\t')) t.remove_suffix(1);
+    if (t.empty()) return {};
+    if (t.size() >= 7 && toLower(std::string(t.substr(0, 7))) == "http://") return std::string(t);
+    if (t.size() >= 8 && toLower(std::string(t.substr(0, 8))) == "https://") return std::string(t);
+    return "http://" + std::string(t);
+}
+
+void writeHostManifest(MutJsonVal root, const DirectConfig& cfg) {
+    struct Entry {
+        std::string alias;
+        std::string url;
+        std::string updated;
+    };
+    std::vector<Entry> entries;
+    // 1) 静态登记表条目(可选)。
+    if (const std::string text = readStaticManifestText(); !text.empty()) {
+        if (auto doc = JsonDoc::parse(text); doc.isObject()) {
+            doc["hosts"].forEachArray([&](JsonVal h) {
+                if (!h.isObject()) return;
+                Entry e;
+                e.alias = normalizeDirectAlias(h.str("alias"));
+                e.url = normalizeManifestURL(h.str("url"));
+                e.updated = h.str("updated");
+                if (!e.alias.empty() && !e.url.empty()) entries.push_back(std::move(e));
+            });
+        }
+    }
+    // 2) 自身条目(同 alias 冲突时优先)。
+    const std::string selfIp = resolveDirectHostIP("", "");
+    if (!selfIp.empty()) {
+        Entry self;
+        self.alias = effectiveDirectAlias(cfg);
+        self.url = cfg.token.empty()
+                         ? normalizeManifestURL(directBaseURL(selfIp, cfg.port))
+                         : normalizeManifestURL(directShareURL(selfIp, cfg.port, cfg.token));
+        self.updated = currentIso8601Utc();
+        if (!self.alias.empty() && !self.url.empty()) entries.insert(entries.begin(), std::move(self));
+    }
+    // 3) alias 大小写不敏感去重(自身先入为优)＋按 alias 小写排序。
+    std::vector<Entry> deduped;
+    for (auto& e : entries) {
+        const std::string key = toLower(e.alias);
+        bool dup = false;
+        for (const auto& kept : deduped)
+            if (toLower(kept.alias) == key) { dup = true; break; }
+        if (!dup) deduped.push_back(std::move(e));
+    }
+    insertionSort(deduped.begin(), deduped.end(), [](const Entry& a, const Entry& b) {
+        return toLower(a.alias) < toLower(b.alias);
+    });
+    // 4) 输出。
+    auto hosts = root.addArr("hosts");
+    for (const auto& e : deduped) {
+        auto row = hosts.pushObj();
+        row.set("alias", e.alias).set("url", e.url).set("updated", e.updated);
+    }
+}
+
 void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::string& error, bool includeToken) {
     auto ifaces = listDirectInterfaces();
     payload.set("enabled", cfg.enabled).set("port", cfg.port);
+    // M2: ID 别名＋STUN 服务器——/api/status、/api/direct 与 C(M3) app.js 预填依赖。
+    payload.set("alias", effectiveDirectAlias(cfg)).set("stunServer", cfg.stunServer);
     auto addresses = payload.addArr("addresses");
     std::vector<std::string> shareUrls;
     for (const auto& iface : ifaces) {

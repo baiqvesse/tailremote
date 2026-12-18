@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace tv {
 struct Rtc {
@@ -46,6 +47,8 @@ public:
     Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false);
     ~Session();
     bool valid() const { return transport_ != nullptr; }
+    // M2: STUN 服务器(host:port, ...)——answer() 前注入，转调 A(M1) tailrtc_set_stun_servers。
+    void setStunServers(std::vector<std::string> servers) { stunServers_ = std::move(servers); }
 
     bool updateStream(std::optional<int> fps, std::optional<int> maxBitrate,
                       std::optional<bool> showCursor = std::nullopt, std::string* err = nullptr);
@@ -89,6 +92,7 @@ private:
     bool rateConfigured_ = false;
     std::string remoteIceUfrag_;
     std::string remoteIcePwd_;
+    std::vector<std::string> stunServers_;
     std::chrono::steady_clock::time_point created_ = std::chrono::steady_clock::now();
     std::atomic_bool connected_{false};
     std::atomic_bool closed_{false};

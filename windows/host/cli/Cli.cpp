@@ -100,7 +100,8 @@ void printHelp() {
         "  tailremote status                  Show host status, URL, displays, and online peers\n"
         "  tailremote url                     Print this device's HTTPS remote desktop URL\n"
         "  tailremote update                  Check for updates and install if available\n"
-        "  tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener\n"
+        "  tailremote direct on [--port N] [--alias ID] [--stun HOST:PORT]\n"
+        "                                     Enable Direct Network (ID + code; LAN / VPN / public)\n"
         "  tailremote direct off              Disable Direct Network listener\n"
         "  tailremote direct rotate-token     Generate a new Direct Network passcode\n"
         "  tailremote display add [--width W] [--height H] [--hidpi]\n"
@@ -202,10 +203,19 @@ std::optional<int> intFlag(const std::string& name, const std::vector<std::strin
     return std::nullopt;
 }
 
+std::optional<std::string> stringFlag(const std::string& name, const std::vector<std::string>& args) {
+    for (size_t i = 0; i + 1 < args.size(); ++i) {
+        if (args[i] == name) {
+            return args[i + 1];
+        }
+    }
+    return std::nullopt;
+}
+
 int runDirect(const std::vector<std::string>& args) {
     if (args.size() < 3) {
+        return fail("Usage: tailremote direct on [--port N] [--alias ID] [--stun HOST:PORT] | off | rotate-token");
         return fail("Usage: tailremote direct on [--port N] | off | rotate-token");
-    }
     const std::string& action = args[2];
     auto payloadDoc = MutJsonDoc::object();
     std::optional<bool> setEnabled;
@@ -217,6 +227,12 @@ int runDirect(const std::vector<std::string>& args) {
         if (auto port = intFlag("--port", args)) {
             setPort = *port;
             payloadDoc.root().set("port", *port);
+        }
+        if (auto alias = stringFlag("--alias", args)) {
+            payloadDoc.root().set("alias", *alias);
+        }
+        if (auto stun = stringFlag("--stun", args)) {
+            payloadDoc.root().set("stunServer", *stun);
         }
     } else if (action == "off") {
         setEnabled = false;
@@ -243,6 +259,12 @@ int runDirect(const std::vector<std::string>& args) {
                 return fail("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).");
             cfg.port = static_cast<uint16_t>(*setPort);
         }
+        if (auto alias = stringFlag("--alias", args)) cfg.alias = normalizeDirectAlias(*alias);
+        if (auto stun = stringFlag("--stun", args)) {
+            cfg.stunServer = parseStunServerList(*stun).empty()
+                                 ? DirectConfig::kDefaultStunServer
+                                 : std::string(*stun);
+        }
         if (rotateToken || (cfg.enabled && cfg.token.empty())) {
             std::string tokErr;
             cfg.token = generateDirectToken(&tokErr);
@@ -252,8 +274,9 @@ int runDirect(const std::vector<std::string>& args) {
         if (!saveDirectConfig(cfg, &saveErr)) {
             return fail(saveErr.empty() ? "Could not save Direct Network settings." : saveErr);
         }
-        std::fprintf(stdout, "Direct:   %s (port %d; starts on next `tailremote start`)\n",
-                     cfg.enabled ? "enabled" : "disabled", cfg.port);
+        std::fprintf(stdout, "Direct:   %s (port %d; id %s; code %s; starts on next `tailremote start`)\n",
+                     cfg.enabled ? "enabled" : "disabled", cfg.port,
+                     effectiveDirectAlias(cfg).c_str(), cfg.token.c_str());
         if (cfg.enabled && !cfg.token.empty()) {
             auto ifaces = listDirectInterfaces();
             if (!ifaces.empty()) {

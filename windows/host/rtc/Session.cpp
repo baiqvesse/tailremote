@@ -281,6 +281,17 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         const bool tailscaleOnly = !direct && ip != "127.0.0.1" && ip != "::1";
         tailrtc_set_tailscale_only(transport_, tailscaleOnly ? 1 : 0);
         tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(std::max(300000, maxBitrate_)));
+#ifdef TAILRTC_HAS_SET_STUN_SERVERS
+        if (!stunServers_.empty()) {
+            // A/M1 实交付为 CSV 签名: tailrtc_set_stun_servers(tailrtc_t*, const char* comma_separated)
+            std::string stunCsv;
+            for (size_t si = 0; si < stunServers_.size(); ++si) {
+                if (si) stunCsv += ',';
+                stunCsv += stunServers_[si];
+            }
+            tailrtc_set_stun_servers(transport_, stunCsv.c_str());
+        }
+#endif
 
         int rc = tailrtc_handle_offer(transport_, offer.c_str(), hostIps, 1,
                                       answerBuf.data(), answerBuf.size());

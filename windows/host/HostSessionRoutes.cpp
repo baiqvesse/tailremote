@@ -144,6 +144,15 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         if (!session->valid()) {
             return replyError(res, "TailRTC initialization failed", 400);
         }
+        // M2: STUN 服务器(directCfg.stunServer CSV)→ Session::setStunServers → A(M1) tailrtc_set_stun_servers。
+        {
+            std::string stunCsv;
+            {
+                std::lock_guard lock(mutex);
+                stunCsv = directCfg.stunServer;
+            }
+            session->setStunServers(parseStunServerList(stunCsv));
+        }
         int rejectStatus = 0;
         const char* rejectMsg = nullptr;
         {

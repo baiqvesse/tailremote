@@ -424,6 +424,10 @@ void render(bool forceLayout) {
     std::wstring sub = hasDirectErr        ? T(tv::i18n::Key::AiDirectFailed)
                      : model.directEnabled ? T(tv::i18n::Key::DirectSubtitleActive)
                                            : T(tv::i18n::Key::DirectSubtitleInactive);
+    // M2: 被控端 ID 别名上屏(值语言中性, 不加 i18n 键免 CDN 哈希门禁; 码=token 已在分享 URL/QR 内)
+    if (model.directEnabled && !model.directAlias.empty()) {
+        sub += L"  ·  ID: " + model.directAlias;
+    }
     set(DirectSubtitle, sub);
     set(DirCopyAiBtn, T(dirAiCopied ? tv::i18n::Key::AiCopiedBtn : tv::i18n::Key::AiCopyBtn));
     set(DirCopyBtn, T(directCopied ? tv::i18n::Key::BtnCopied : tv::i18n::Key::BtnCopyLink));

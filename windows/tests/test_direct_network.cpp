@@ -62,6 +62,33 @@ int main() {
     CHECK(rVpn < rPriv);
     CHECK(rPriv < rOther);
 
+    // 3. M2: ID 别名归一 / STUN CSV 拆分 / manifest URL 补全 / 生效 ID
+    CHECK(normalizeDirectAlias("kehu-A") == "kehu-A");
+    CHECK(normalizeDirectAlias("  KehU_A!!  ") == "KehU-A");
+    CHECK(normalizeDirectAlias("a--b") == "a-b");
+    CHECK(normalizeDirectAlias("---").empty());
+    CHECK(normalizeDirectAlias("").empty());
+    CHECK(normalizeDirectAlias(std::string(40, 'x')) == std::string(32, 'x'));
+    {
+        DirectConfig cfg;
+        cfg.alias = " KehU A ";
+        CHECK(effectiveDirectAlias(cfg) == "KehU-A");
+        CHECK(effectiveDirectAlias(DirectConfig{}).size() <= 32);
+    }
+    {
+        const auto stun1 = parseStunServerList("stun.l.google.com:19302");
+        CHECK(stun1.size() == 1 && stun1[0] == "stun.l.google.com:19302");
+        const auto stun2 = parseStunServerList("a:3478, b:5349;c:3479");
+        CHECK(stun2.size() == 3);
+        CHECK(stun2[0] == "a:3478" && stun2[1] == "b:5349" && stun2[2] == "c:3479");
+        CHECK(parseStunServerList("").empty());
+        CHECK(parseStunServerList(" ,; ").empty());
+    }
+    CHECK(normalizeManifestURL("router.fanoyi.com:7444") == "http://router.fanoyi.com:7444");
+    CHECK(normalizeManifestURL("https://x.example.com") == "https://x.example.com");
+    CHECK(normalizeManifestURL("HTTP://X") == "HTTP://X");
+    CHECK(normalizeManifestURL("  a:1  ") == "http://a:1");
+    CHECK(normalizeManifestURL("").empty());
     std::puts("test_direct_network: ALL PASSED");
     return 0;
 }

@@ -36,6 +36,9 @@ struct Snapshot {
     int directPort = 7444;
     std::wstring directError;
     std::vector<DirectAddress> directAddresses;
+    // M2: ID 别名＋连接码(来自 /api/status direct.alias / direct.token)。
+    std::wstring directAlias;
+    std::wstring directToken;
     std::string language = tv::i18n::detectSystemLanguage();
     std::string deviceType = tv::deviceType();
     std::string skippedUpdateVersion;
@@ -172,6 +175,8 @@ inline Snapshot fetch(std::optional<bool> setting) {
         s.directEnabled = d.boolean("enabled", false);
         s.directPort = d.i32("port", 7444);
         s.directError = wide(d.str("error"));
+        s.directAlias = wide(d.str("alias"));
+        s.directToken = wide(d.str("token"));
         d["addresses"].forEachArray([&](tv::JsonVal a) {
             if (!a.isObject()) return;
             s.directAddresses.push_back({
