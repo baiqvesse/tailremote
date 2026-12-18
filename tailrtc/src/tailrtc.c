@@ -160,6 +160,7 @@ static int stun_server_parse_entry(const char *tok, size_t tok_len,
     char tmp[128];
     if (!tok || !out || tok_len == 0 || tok_len >= sizeof(tmp)) {
         return -1;
+    }
     memcpy(tmp, tok, tok_len);
     tmp[tok_len] = '\0';
 

@@ -171,8 +171,8 @@ bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
            .set("token", cfg.token)
            .set("alias", cfg.alias)
            .set("stunServer", cfg.stunServer);
-           .set("token", cfg.token);
     }, err);
+}
 
 std::vector<DirectInterface> listDirectInterfaces() {
     ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |

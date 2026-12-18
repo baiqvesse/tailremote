@@ -215,7 +215,7 @@ std::optional<std::string> stringFlag(const std::string& name, const std::vector
 int runDirect(const std::vector<std::string>& args) {
     if (args.size() < 3) {
         return fail("Usage: tailremote direct on [--port N] [--alias ID] [--stun HOST:PORT] | off | rotate-token");
-        return fail("Usage: tailremote direct on [--port N] | off | rotate-token");
+    }
     const std::string& action = args[2];
     auto payloadDoc = MutJsonDoc::object();
     std::optional<bool> setEnabled;
