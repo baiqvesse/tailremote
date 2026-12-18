@@ -269,13 +269,36 @@ function normalizeUrl(u) {
   return s;
 }
 
+// Manifest entries carry the host's LAN/VPN address. When the launcher is opened
+// from a public vantage (router.fanoyi.com via DNAT, or a phone on cellular) the
+// LAN URL is unreachable, so rewrite a private entry URL to the launcher's own
+// origin (host + port), keeping path/token intact.
+function isPrivateHost(host) {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h.endsWith('.local')) return true;
+  return /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(h)
+    || /^f[cd][0-9a-f]{2}:/.test(h);
+}
+
+function retargetToOrigin(url) {
+  try {
+    const u = new URL(url);
+    const o = new URL(window.location.origin);
+    if (!isPrivateHost(u.hostname) || isPrivateHost(o.hostname)) return url;
+    if (u.hostname === o.hostname) return url;
+    u.hostname = o.hostname;
+    u.port = o.port;
+    return u.toString();
+  } catch { return url; }
+}
+
 function normalizeHosts(data) {
   const raw = Array.isArray(data && data.hosts) ? data.hosts : [];
   const out = [];
   const seen = new Set();
   for (const item of raw) {
     const alias = String((item && item.alias) || '').trim();
-    const url = normalizeUrl((item && item.url) || '');
+    const url = retargetToOrigin(normalizeUrl((item && item.url) || ''));
     if (!alias || !url) continue;
     const key = alias.toLowerCase();
     if (seen.has(key)) continue;

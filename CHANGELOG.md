@@ -3,6 +3,11 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## v2.3.1 (2026-12-19)
+
+### Fixes
+- **Launcher manifest retarget**: manifest entries carry the host LAN/VPN address, so a launcher opened from a public vantage (router.fanoyi.com via DNAT, or a phone on cellular) could not reach the listed client. `retargetToOrigin()` now rewrites a private entry URL (hostname + port) to the launcher's own origin, path and token intact. Verified end to end: the public-origin launcher lists kehu-A as `http://router.fanoyi.com:7444/t/QW3EC6` and connects to a live desktop stream.
+
 ## v2.3.0 (2026-12-18)
 
 ### Highlights (fork: 远程客户 mode)
