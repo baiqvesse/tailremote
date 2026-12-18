@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { getLanguage, t } from './i18n.js';
 import { formatNetworkPath } from './panels.js';
+import { maybeShowLauncher } from './launcher.js';
 
 export const $ = (id) => document.getElementById(id);
 
@@ -526,7 +527,7 @@ export function initOverlay({
     }, 4000);
   };
 
-  showAuth = (message = '') => {
+  const showAuthForm = (message = '') => {
     showConnection(t('conn.authPrompt'), true);
     $('reconnect').hidden = true;
     $('authForm').hidden = false;
@@ -534,6 +535,13 @@ export function initOverlay({
     $('authError').hidden = !message;
     $('authSubmit').disabled = false;
     setTimeout(() => $('authToken').focus(), 0);
+  };
+
+  // M3 launcher: route every 401/authRequired through the ID+passcode launcher
+  // first; skip (or any later retry after a skip) falls back to the classic form.
+  showAuth = (message = '') => {
+    if (maybeShowLauncher({ origin: location.origin, auto: true, message, onSkip: showAuthForm })) return;
+    showAuthForm(message);
   };
 
   setTouchCursorShape = (shape) => {

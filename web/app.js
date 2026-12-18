@@ -99,6 +99,9 @@ function startViewer() {
 
   const getHost = () => host;
   const getDisplay = () => display;
+  // M3 launcher: read-only bridge so web/launcher.js can prefill the client ID
+  // from the live host (status.direct.alias / status.name).
+  window.__trViewerGetHost = getHost;
   const syncCursorBaked = () => {
     stage.classList.toggle('cursor-baked', !touchViewer && Boolean(display?.cursorBaked));
   };

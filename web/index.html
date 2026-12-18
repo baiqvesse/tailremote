@@ -18,6 +18,7 @@
     <link rel="modulepreload" href="/i18n.js" />
     <link rel="modulepreload" href="/input.js" />
     <link rel="modulepreload" href="/input-sender.js" />
+    <link rel="modulepreload" href="/launcher.js" />
     <link rel="modulepreload" href="/mobile-ui.js" />
     <link rel="modulepreload" href="/panels.js" />
     <link rel="modulepreload" href="/transfer.js" />
@@ -38,6 +39,46 @@
     <script type="module" src="/app.js"></script>
   </head>
   <body class="view-mode">
+    <div id="trlRoot" class="trl" hidden>
+      <div class="trl-card" role="dialog" aria-modal="true" aria-labelledby="trlTitle" aria-describedby="trlSub">
+        <div class="trl-brand">
+          <img src="/icon.svg" alt="" width="22" height="22" />
+          <span id="trlTitle">TailRemote</span>
+        </div>
+        <p id="trlSub" class="trl-sub" data-tr="subtitle">Pick a client, or enter an ID and passcode to connect directly.</p>
+        <div class="trl-field">
+          <label for="trlId" data-tr="idLabel">Client ID</label>
+          <input id="trlId" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. kehu-A" data-tr-ph="idPlaceholder" />
+        </div>
+        <div class="trl-field">
+          <label for="trlCode" data-tr="codeLabel">Passcode</label>
+          <input id="trlCode" type="password" autocomplete="current-password" placeholder="Passcode shown in the client app" data-tr-ph="codePlaceholder" />
+        </div>
+        <div class="trl-field">
+          <label for="trlUrl" data-tr="urlLabel">Host address</label>
+          <input id="trlUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="http://host:port (manual fallback)" data-tr-ph="urlPlaceholder" />
+        </div>
+        <button id="trlConnect" type="button" class="trl-primary" data-tr="connectBtn">Connect</button>
+        <p id="trlError" class="trl-error" role="alert" hidden></p>
+        <p id="trlStatus" class="trl-status" role="status" hidden></p>
+        <div class="trl-listbox">
+          <div class="trl-listhead">
+            <span id="trlListTitle" data-tr="listTitle">Clients</span>
+            <button id="trlRefresh" type="button" class="trl-ghost" data-tr="listRefresh">Refresh</button>
+          </div>
+          <ul id="trlList" class="trl-list"></ul>
+          <p id="trlListEmpty" class="trl-empty" data-tr="listEmpty" hidden>List is empty - set a manifest URL below.</p>
+        </div>
+        <details class="trl-settings">
+          <summary data-tr="manifestTitle">Manifest settings</summary>
+          <div class="trl-settingsrow">
+            <input id="trlManifestUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="manifest.json URL (GitHub raw/gist)" data-tr-ph="manifestPlaceholder" />
+            <button id="trlManifestSave" type="button" class="trl-ghost" data-tr="manifestSave">Save</button>
+          </div>
+        </details>
+        <button id="trlSkip" type="button" class="trl-ghost trl-skip" data-tr="skipThisHost">This host only - enter access code</button>
+      </div>
+    </div>
     <main id="viewer" hidden>
       <div id="stage" tabindex="0" aria-label="Remote desktop" data-i18n-aria="stage.aria">
         <div id="desktopExtent" aria-hidden="true" hidden></div>
