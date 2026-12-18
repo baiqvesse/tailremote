@@ -40,6 +40,10 @@ struct SessionDiag {
     int fps = 0;
     int framesEncoded = 0;
     uint64_t connectedAtMs = 0;
+    // M1: server-reflexive ICE candidate visibility (STUN srflx)
+    bool hasSrflx = false;
+    std::string srflxIp;
+    int srflxPort = 0;
 };
 
 class Session {

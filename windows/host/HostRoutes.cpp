@@ -257,6 +257,11 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                 .set("height", d.height)
                 .set("fps", d.fps)
                 .set("framesEncoded", d.framesEncoded);
+            if (d.hasSrflx) {
+                item.set("srflx", true)
+                    .set("srflxIp", d.srflxIp)
+                    .set("srflxPort", d.srflxPort);
+            }
             if (!d.encoder.empty()) item.set("encoder", d.encoder);
             if (!d.capture.empty()) item.set("capture", d.capture);
             if (!d.colorConvert.empty()) item.set("colorConvert", d.colorConvert);

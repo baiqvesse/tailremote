@@ -725,7 +725,7 @@ int tailrtc_stun_parse_server_response(const uint8_t *pkt,
             uint8_t family = pkt[val_off + 1];
             uint16_t port = (uint16_t)(rd_be16(pkt + val_off + 2) ^
                                        (uint16_t)(STUN_MAGIC_COOKIE >> 16));
-            if (family == 0x01u && attr_len >= 12) {
+            if (family == 0x01u && attr_len >= 8) {
                 struct sockaddr_in *sa = (struct sockaddr_in *)out_addr;
                 memset(out_addr, 0, sizeof(*out_addr));
                 sa->sin_family = AF_INET;
@@ -733,7 +733,7 @@ int tailrtc_stun_parse_server_response(const uint8_t *pkt,
                 sa->sin_addr.s_addr = rd_be32(pkt + val_off + 4) ^ htonl(STUN_MAGIC_COOKIE);
                 return 0;
             }
-            if (family == 0x02u && attr_len >= 24) {
+            if (family == 0x02u && attr_len >= 20) {
                 struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)out_addr;
                 uint8_t mask[16];
                 wr_be32(mask, STUN_MAGIC_COOKIE);
@@ -748,7 +748,7 @@ int tailrtc_stun_parse_server_response(const uint8_t *pkt,
             }
         } else if (attr_type == STUN_ATTR_MAPPED_ADDRESS && attr_len >= 8) {
             uint8_t family = pkt[val_off + 1];
-            if (family == 0x01u && attr_len >= 12) {
+            if (family == 0x01u && attr_len >= 8) {
                 struct sockaddr_in *sa = (struct sockaddr_in *)out_addr;
                 memset(out_addr, 0, sizeof(*out_addr));
                 sa->sin_family = AF_INET;

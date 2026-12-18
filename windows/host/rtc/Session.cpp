@@ -465,6 +465,9 @@ SessionDiag Session::diagnostics() const {
     } else if (transport_) {
         tailrtc_stats_t st{};
         tailrtc_get_stats(transport_, &st);
+        d.hasSrflx = st.has_srflx != 0;
+        d.srflxIp = st.srflx_ip;
+        d.srflxPort = st.srflx_port;
         if (st.connected) {
             d.connectionState = "connected";
             d.iceState = "connected";

@@ -1,6 +1,7 @@
 #include "tailrtc_internal.h"
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #if !defined(_WIN32)
@@ -366,6 +367,20 @@ static void send_outbound_stun_checks(tailrtc_t *rtc)
 
 /* ---- M1: STUN server checks (server-reflexive candidates) ---- */
 
+/* TEMP DEBUG (M4 diagnosis): append-only file log, remove after root cause. */
+static void tr_dbg_log(const char *fmt, ...)
+{
+    FILE *f = fopen("C:\\ProgramData\\TailRemote\\tailrtc_stun.log", "a");
+    if (!f) return;
+    fprintf(f, "[%llu ms] ", (unsigned long long)tailrtc_now_ms());
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
 static void store_srflx_addr(tailrtc_t *rtc, const struct sockaddr_storage *mapped)
 {
     rtc->srflx_addr = *mapped;
@@ -373,6 +388,7 @@ static void store_srflx_addr(tailrtc_t *rtc, const struct sockaddr_storage *mapp
                               ? (socklen_t)sizeof(struct sockaddr_in6)
                               : (socklen_t)sizeof(struct sockaddr_in);
     rtc->has_srflx = 1;
+    tr_dbg_log("SRFLX STORED family=%u", (unsigned)mapped->ss_family);
 }
 
 /* Resolves every not-yet-resolved configured STUN server (at most one
@@ -420,6 +436,15 @@ static int resolve_stun_servers(tailrtc_t *rtc)
             memset(&srv->addr, 0, sizeof(srv->addr));
             memcpy(&srv->addr, pick->ai_addr, pick->ai_addrlen);
             srv->addr_len = (socklen_t)pick->ai_addrlen;
+            /* Windows: an AF_INET6 (dual-stack) socket requires v4-mapped
+             * destinations — normalize like every peer path does, else
+             * sendto() to a raw IPv4 server address fails with -1. */
+            struct sockaddr_storage norm;
+            socklen_t norm_len = 0;
+            if (tailrtc_normalize_peer_addr(rtc, &srv->addr, &norm, &norm_len) == 0) {
+                srv->addr = norm;
+                srv->addr_len = norm_len;
+            }
             srv->resolved = 1;
             newly++;
         }
@@ -457,6 +482,8 @@ static int send_one_stun_server_check(tailrtc_t *rtc, tailrtc_stun_server_t *srv
     }
     ssize_t sent = tailrtc_sendto(rtc->sock, req, (size_t)req_len, 0,
                                   (const struct sockaddr *)&srv->addr, srv->addr_len);
+    tr_dbg_log("SRV CHECK SENT host=%s port=%u rc=%zd ring_next=%u",
+               srv->host, (unsigned)srv->port, sent, rtc->stun_tx_next);
     return (sent < 0) ? -1 : 0;
 }
 
@@ -689,11 +716,16 @@ static void *io_thread_main(void *arg)
                         int srv_idx = -1;
                         struct sockaddr_storage mapped;
                         memset(&mapped, 0, sizeof(mapped));
-                        if (tailrtc_stun_parse_server_response(
+                        int prc = tailrtc_stun_parse_server_response(
                                 rx_buf, (size_t)n,
                                 (const struct sockaddr *)&from,
                                 rtc->stun_txs, rtc->stun_tx_count,
-                                &mapped, &srv_idx) == 0 && srv_idx >= 0) {
+                                &mapped, &srv_idx);
+                        tr_dbg_log("STUN RX parse_rc=%d srv_idx=%d from_family=%u tx_count=%u",
+                                   prc, srv_idx,
+                                   (unsigned)((const struct sockaddr *)&from)->sa_family,
+                                   rtc->stun_tx_count);
+                        if (prc == 0 && srv_idx >= 0) {
                             if ((size_t)srv_idx < TAILRTC_STUN_TX_RING) {
                                 memset(&rtc->stun_txs[srv_idx], 0,
                                        sizeof(rtc->stun_txs[srv_idx]));
@@ -879,6 +911,10 @@ static void *io_thread_main(void *arg)
             if (now - last_srflx_ms >= srv_interval) {
                 last_srflx_ms = now;
                 (void)resolve_stun_servers(rtc);
+                tr_dbg_log("SRFLX TICK count=%u resolved0=%u has_srflx=%u",
+                           rtc->stun_server_count,
+                           rtc->stun_server_count ? rtc->stun_servers[0].resolved : 9u,
+                           rtc->has_srflx);
                 send_stun_server_checks(rtc);
             }
         }
