@@ -304,6 +304,7 @@ int tailrtc_sdp_generate_answer(const tailrtc_sdp_answer_params_t *params,
             }
             if (!emitted_candidates) {
                 emitted_candidates = 1;
+                size_t emitted_host_count = 0;
                 for (size_t c = 0; c < params->host_ip_count; c++) {
                     if (!params->host_ips[c] || params->host_ips[c][0] == '\0') {
                         continue;
@@ -315,6 +316,23 @@ int tailrtc_sdp_generate_answer(const tailrtc_sdp_answer_params_t *params,
                                    (unsigned)prio,
                                    params->host_ips[c],
                                    (unsigned)params->local_port) != 0) {
+                        return -1;
+                    }
+                    emitted_host_count++;
+                }
+                /* M1: server-reflexive candidate (RFC 5245 §4.1.1.4/§4.1.5):
+                 * type preference 100 (vs 126 for host) so it ranks below
+                 * the host candidates but lets viewers on the bare public
+                 * internet reach a NATed host. raddr/rport 0.0.0.0:0. */
+                if (params->srflx_ip && params->srflx_ip[0] != '\0' &&
+                    params->srflx_port > 0) {
+                    uint32_t srflx_prio = 2122260223u - ((126u - 100u) << 24);
+                    if (append_fmt(out_buf, out_cap, &pos,
+                                   "a=candidate:%zu 1 udp %u %s %u typ srflx raddr 0.0.0.0 rport 0 generation 0\r\n",
+                                   emitted_host_count + 1,
+                                   (unsigned)srflx_prio,
+                                   params->srflx_ip,
+                                   (unsigned)params->srflx_port) != 0) {
                         return -1;
                     }
                 }

@@ -74,6 +74,10 @@ typedef struct tailrtc_stats_s {
     int audio_stereo;
     int sctp_connected;
     int datachannel_open;
+    /* M1: server-reflexive (srflx) candidate state (STUN server checks) */
+    int has_srflx;
+    char srflx_ip[48];
+    uint16_t srflx_port;
     char negotiated_profile_level_id[16];
     char negotiated_fmtp[128];
 } tailrtc_stats_t;
@@ -102,6 +106,19 @@ void tailrtc_set_preferred_codec(tailrtc_t *rtc, const char *codec);
  * (100.64.0.0/10 and fd7a:115c:a1e0::/48) before calling tailrtc_handle_offer().
  */
 void tailrtc_set_tailscale_only(tailrtc_t *rtc, int enabled);
+
+/*
+ * Sets the STUN server list used for server-reflexive (srflx) ICE candidate
+ * collection on the bare public internet (no Tailscale). Comma-separated
+ * "host:port" entries, up to 4; "[v6]:port" literals are supported; a bare
+ * host defaults to port 3478. NULL or "" disables srflx collection.
+ * Default when never called: stun.l.google.com:19302. Call after
+ * tailrtc_create() and before tailrtc_handle_offer(): the host then probes
+ * these servers synchronously (bounded ~0.6 s + DNS) so the SDP answer
+ * carries the srflx candidate.
+ */
+#define TAILRTC_HAS_SET_STUN_SERVERS 1
+void tailrtc_set_stun_servers(tailrtc_t *rtc, const char *comma_separated);
 
 /*
  * Updates BWE bitrate bounds (thread-safe). Pass 0 for min_bps to keep default (300 kbps).

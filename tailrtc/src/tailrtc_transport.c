@@ -1,10 +1,12 @@
 #include "tailrtc_internal.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #if !defined(_WIN32)
 #include <poll.h>
 #include <sys/select.h>
+#include <netdb.h>
 #endif
 
 #if defined(__APPLE__)
@@ -362,6 +364,194 @@ static void send_outbound_stun_checks(tailrtc_t *rtc)
     }
 }
 
+/* ---- M1: STUN server checks (server-reflexive candidates) ---- */
+
+static void store_srflx_addr(tailrtc_t *rtc, const struct sockaddr_storage *mapped)
+{
+    rtc->srflx_addr = *mapped;
+    rtc->srflx_addr_len = (mapped->ss_family == AF_INET6)
+                              ? (socklen_t)sizeof(struct sockaddr_in6)
+                              : (socklen_t)sizeof(struct sockaddr_in);
+    rtc->has_srflx = 1;
+}
+
+/* Resolves every not-yet-resolved configured STUN server (at most one
+ * getaddrinfo attempt per server per 5 s). Returns count newly resolved. */
+static int resolve_stun_servers(tailrtc_t *rtc)
+{
+    int newly = 0;
+    uint64_t now = tailrtc_now_ms();
+    for (size_t i = 0; i < rtc->stun_server_count; i++) {
+        tailrtc_stun_server_t *srv = &rtc->stun_servers[i];
+        if (srv->resolved || srv->host[0] == '\0') {
+            continue;
+        }
+        if (srv->last_try_ms != 0 && now - srv->last_try_ms < 5000ULL) {
+            continue;
+        }
+        srv->last_try_ms = now;
+
+        char service[8];
+        int sn = snprintf(service, sizeof(service), "%u", (unsigned)srv->port);
+        if (sn <= 0 || (size_t)sn >= sizeof(service)) {
+            continue;
+        }
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_DGRAM;
+        struct addrinfo *res = NULL;
+        if (getaddrinfo(srv->host, service, &hints, &res) != 0 || !res) {
+            if (res) {
+                freeaddrinfo(res);
+            }
+            continue;
+        }
+        /* Prefer an IPv4 result: keeps the srflx candidate IPv4 (reachable
+         * from any viewer) and exercises the dual-stack socket's v4 path. */
+        const struct addrinfo *pick = res;
+        for (const struct addrinfo *ai = res; ai != NULL; ai = ai->ai_next) {
+            if (ai->ai_family == AF_INET) {
+                pick = ai;
+                break;
+            }
+        }
+        if (pick->ai_addrlen <= (size_t)sizeof(srv->addr)) {
+            memset(&srv->addr, 0, sizeof(srv->addr));
+            memcpy(&srv->addr, pick->ai_addr, pick->ai_addrlen);
+            srv->addr_len = (socklen_t)pick->ai_addrlen;
+            srv->resolved = 1;
+            newly++;
+        }
+        freeaddrinfo(res);
+    }
+    return newly;
+}
+
+/* Sends one simple Binding Request to a resolved STUN server, registering
+ * the transaction in the shared STUN TX ring for response matching. */
+static int send_one_stun_server_check(tailrtc_t *rtc, tailrtc_stun_server_t *srv)
+{
+    uint8_t req[64];
+    uint8_t tx_id[12];
+    if (tailrtc_random_bytes(tx_id, sizeof(tx_id)) != 0) {
+        return -1;
+    }
+    uint8_t acc = 0;
+    for (size_t j = 0; j < sizeof(tx_id); j++) {
+        acc |= tx_id[j];
+    }
+    if (acc == 0) {
+        tx_id[0] = 1;
+    }
+    int req_len = tailrtc_stun_build_server_request(tx_id, req, sizeof(req));
+    if (req_len <= 0) {
+        return -1;
+    }
+    memcpy(rtc->stun_txs[rtc->stun_tx_next].id, tx_id, 12);
+    rtc->stun_txs[rtc->stun_tx_next].dest = srv->addr;
+    rtc->stun_txs[rtc->stun_tx_next].sent_us = tailrtc_now_us();
+    rtc->stun_tx_next = (rtc->stun_tx_next + 1u) % TAILRTC_STUN_TX_RING;
+    if (rtc->stun_tx_count < TAILRTC_STUN_TX_RING) {
+        rtc->stun_tx_count++;
+    }
+    ssize_t sent = tailrtc_sendto(rtc->sock, req, (size_t)req_len, 0,
+                                  (const struct sockaddr *)&srv->addr, srv->addr_len);
+    return (sent < 0) ? -1 : 0;
+}
+
+static void send_stun_server_checks(tailrtc_t *rtc)
+{
+    for (size_t i = 0; i < rtc->stun_server_count; i++) {
+        if (rtc->stun_servers[i].resolved) {
+            (void)send_one_stun_server_check(rtc, &rtc->stun_servers[i]);
+        }
+    }
+}
+
+int tailrtc_stun_probe_for_answer(tailrtc_t *rtc, uint32_t timeout_ms)
+{
+    if (!rtc || timeout_ms == 0 ||
+        atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire)) {
+        return -1; /* tailnet mode: srflx candidate not needed */
+    }
+    tailrtc_mutex_lock(&rtc->stats_lock);
+    (void)resolve_stun_servers(rtc);
+    int sent = 0;
+    for (size_t i = 0; i < rtc->stun_server_count; i++) {
+        if (rtc->stun_servers[i].resolved &&
+            send_one_stun_server_check(rtc, &rtc->stun_servers[i]) == 0) {
+            sent = 1;
+        }
+    }
+    if (!sent) {
+        tailrtc_mutex_unlock(&rtc->stats_lock);
+        return -1;
+    }
+
+    /* Wait for a server response until the deadline. The I/O thread has not
+     * started yet when this is called from tailrtc_handle_offer, so the
+     * socket is ours alone. */
+    uint64_t deadline = tailrtc_now_ms() + (uint64_t)timeout_ms;
+    uint8_t buf[2048];
+    while (tailrtc_now_ms() < deadline) {
+        int readable = 0;
+#if defined(_WIN32)
+        WSAPOLLFD pfds[1];
+        pfds[0].fd = rtc->sock;
+        pfds[0].events = (SHORT)POLLRDNORM;
+        pfds[0].revents = 0;
+        int pr = WSAPoll(pfds, 1, 20);
+        readable = (pr > 0 && (pfds[0].revents & POLLRDNORM)) != 0;
+#else
+        struct pollfd pfds[1];
+        pfds[0].fd = rtc->sock;
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        int pr = poll(pfds, 1, 20);
+        readable = (pr > 0 && (pfds[0].revents & POLLIN)) != 0;
+#endif
+        if (pr < 0) {
+            break;
+        }
+        if (!readable) {
+            continue;
+        }
+        struct sockaddr_storage from;
+        socklen_t from_len = sizeof(from);
+        ssize_t n = tailrtc_recvfrom(rtc->sock, buf, sizeof(buf), 0,
+                                     (struct sockaddr *)&from, &from_len);
+        if (n <= 0) {
+            continue;
+        }
+        if (tailrtc_demux_packet(buf, (size_t)n) != TAILRTC_PKT_STUN) {
+            continue;
+        }
+        struct sockaddr_storage norm;
+        socklen_t norm_len = 0;
+        if (tailrtc_normalize_peer_addr(rtc, &from, &norm, &norm_len) != 0) {
+            continue;
+        }
+        int srv_idx = -1;
+        struct sockaddr_storage mapped;
+        memset(&mapped, 0, sizeof(mapped));
+        if (tailrtc_stun_parse_server_response(buf, (size_t)n,
+                                               (const struct sockaddr *)&norm,
+                                               rtc->stun_txs, rtc->stun_tx_count,
+                                               &mapped, &srv_idx) == 0 &&
+            srv_idx >= 0) {
+            if ((size_t)srv_idx < TAILRTC_STUN_TX_RING) {
+                memset(&rtc->stun_txs[srv_idx], 0, sizeof(rtc->stun_txs[srv_idx]));
+            }
+            store_srflx_addr(rtc, &mapped);
+            tailrtc_mutex_unlock(&rtc->stats_lock);
+            return 0;
+        }
+    }
+    tailrtc_mutex_unlock(&rtc->stats_lock);
+    return -1;
+}
+
 static void *io_thread_main(void *arg)
 {
     tailrtc_t *rtc = (tailrtc_t *)arg;
@@ -375,6 +565,7 @@ static void *io_thread_main(void *arg)
     uint8_t stun_resp[128];
 
     uint64_t last_stun_ms = 0;
+    uint64_t last_srflx_ms = 0;
     uint64_t last_dtls_tick_ms = 0;
     uint64_t last_sr_ms = 0;
     int tx_backpressure = 0;
@@ -490,6 +681,31 @@ static void *io_thread_main(void *arg)
 
                 tailrtc_pkt_kind_t kind = tailrtc_demux_packet(rx_buf, (size_t)n);
                 if (kind == TAILRTC_PKT_STUN) {
+                    /* M1: STUN server check response -> server-reflexive
+                     * (srflx) candidate. Only tx-matched responses (our own
+                     * server checks) update it; a peer's response never
+                     * matches the ring entries registered for the servers. */
+                    if (rtc->stun_server_count > 0) {
+                        int srv_idx = -1;
+                        struct sockaddr_storage mapped;
+                        memset(&mapped, 0, sizeof(mapped));
+                        if (tailrtc_stun_parse_server_response(
+                                rx_buf, (size_t)n,
+                                (const struct sockaddr *)&from,
+                                rtc->stun_txs, rtc->stun_tx_count,
+                                &mapped, &srv_idx) == 0 && srv_idx >= 0) {
+                            if ((size_t)srv_idx < TAILRTC_STUN_TX_RING) {
+                                memset(&rtc->stun_txs[srv_idx], 0,
+                                       sizeof(rtc->stun_txs[srv_idx]));
+                            }
+                            if (!rtc->has_srflx ||
+                                !tailrtc_sockaddr_eq(
+                                    (const struct sockaddr *)&rtc->srflx_addr,
+                                    (const struct sockaddr *)&mapped)) {
+                                store_srflx_addr(rtc, &mapped);
+                            }
+                        }
+                    }
                     int is_req = 0, use_cand = 0, is_resp = 0, matched_tx_idx = -1, stun_err = 0;
                     int rlen = tailrtc_stun_handle_packet(
                         rx_buf, (size_t)n, (const struct sockaddr *)&from,
@@ -651,6 +867,20 @@ static void *io_thread_main(void *arg)
         if (now - last_stun_ms >= stun_interval) {
             send_outbound_stun_checks(rtc);
             last_stun_ms = now;
+        }
+
+        /* M1: STUN server checks — collect/refresh the server-reflexive
+         * (srflx) candidate so bare-public-internet viewers can reach a
+         * NATed host. 3 s cadence while unknown; 30 s once known (keeps the
+         * NAT mapping and the srflx candidate fresh for renegotiation). */
+        if (rtc->stun_server_count > 0 &&
+            !atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire)) {
+            uint64_t srv_interval = rtc->has_srflx ? 30000ULL : 3000ULL;
+            if (now - last_srflx_ms >= srv_interval) {
+                last_srflx_ms = now;
+                (void)resolve_stun_servers(rtc);
+                send_stun_server_checks(rtc);
+            }
         }
 
         if (atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed) &&

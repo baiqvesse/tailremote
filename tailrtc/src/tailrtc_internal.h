@@ -144,6 +144,9 @@ typedef struct tailrtc_sdp_answer_params_s {
     uint16_t local_port;
     const char *const *host_ips;
     size_t host_ip_count;
+    /* M1: server-reflexive candidate for the answer (NULL / 0 = omit) */
+    const char *srflx_ip;
+    uint16_t srflx_port;
 } tailrtc_sdp_answer_params_t;
 
 int tailrtc_sdp_parse_offer(const char *sdp, tailrtc_sdp_offer_t *out);
@@ -169,6 +172,19 @@ typedef struct tailrtc_stun_tx_s {
     struct sockaddr_storage dest;
     uint64_t sent_us;
 } tailrtc_stun_tx_t;
+
+/* ---- M1: STUN server checks (server-reflexive candidates) ---- */
+#define TAILRTC_MAX_STUN_SERVERS 4u
+#define TAILRTC_STUN_DEFAULT_PORT 3478u
+
+typedef struct tailrtc_stun_server_s {
+    char host[112];               /* hostname or literal IP */
+    uint16_t port;                /* host byte order */
+    struct sockaddr_storage addr; /* resolved; valid when resolved == 1 */
+    socklen_t addr_len;
+    int resolved;
+    uint64_t last_try_ms;         /* rate-limit resolution retries */
+} tailrtc_stun_server_t;
 
 int tailrtc_sockaddr_eq(const struct sockaddr *a, const struct sockaddr *b);
 
@@ -203,6 +219,24 @@ int tailrtc_stun_build_binding_request(const char *remote_ufrag,
                                        const uint8_t tx_id[12],
                                        uint8_t *out_buf,
                                        size_t out_cap);
+
+/* Builds a simple RFC 8489 Binding Request (no USERNAME/MESSAGE-INTEGRITY)
+ * for probing a STUN server. Returns message length or <0 on error. */
+int tailrtc_stun_build_server_request(const uint8_t tx_id[12],
+                                      uint8_t *out_buf,
+                                      size_t out_cap);
+
+/* Parses a STUN server Binding Response: matches the transaction against
+ * expected_txs (id + source address) and extracts the mapped (srflx) address
+ * from XOR-MAPPED-ADDRESS / MAPPED-ADDRESS. Returns 0 on success;
+ * *out_matched_tx_idx gets the ring slot to clear (-1 = unmatched). */
+int tailrtc_stun_parse_server_response(const uint8_t *pkt,
+                                       size_t pkt_len,
+                                       const struct sockaddr *from,
+                                       const tailrtc_stun_tx_t *expected_txs,
+                                       size_t expected_tx_count,
+                                       struct sockaddr_storage *out_addr,
+                                       int *out_matched_tx_idx);
 
 /* ---- DTLS ---- */
 #define TAILRTC_SRTP_AES128_CM_HMAC_SHA1_80 0x0001u
@@ -472,6 +506,16 @@ struct tailrtc_s {
     size_t stun_tx_count;
     size_t stun_tx_next;
 
+    /* M1: STUN server checks -> server-reflexive (srflx) candidate for
+     * bare-public-internet NAT (no Tailscale). stun_servers written by the
+     * API thread (tailrtc_set_stun_servers) before the I/O thread starts;
+     * srflx_addr/has_srflx refreshed by the I/O thread's periodic checks. */
+    tailrtc_stun_server_t stun_servers[TAILRTC_MAX_STUN_SERVERS];
+    size_t stun_server_count;
+    struct sockaddr_storage srflx_addr;
+    socklen_t srflx_addr_len;
+    _Atomic int has_srflx;
+
     tailrtc_sdp_offer_t offer;
     int has_offer;
     int local_is_dtls_server;
@@ -603,6 +647,13 @@ void tailrtc_sctp_dc_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
 void tailrtc_fire_target_bitrate(tailrtc_t *rtc, uint32_t bitrate_bps);
 void tailrtc_fire_request_keyframe(tailrtc_t *rtc);
 int tailrtc_transport_start_io(tailrtc_t *rtc);
+
+/* M1: blocking STUN server probe run from the API thread BEFORE
+ * tailrtc_transport_start_io (tailrtc_handle_offer): resolves the configured
+ * servers, sends Binding Requests on rtc->sock and waits up to timeout_ms
+ * for a response, storing the mapped (srflx) address in rtc->srflx_addr /
+ * rtc->has_srflx. Returns 0 on success, <0 otherwise. */
+int tailrtc_stun_probe_for_answer(tailrtc_t *rtc, uint32_t timeout_ms);
 
 /* Media TX/RX, pacer, NACK/RTX, RTCP (tailrtc_media.c) */
 int tailrtc_maybe_send_rtcp_sr(tailrtc_t *rtc);

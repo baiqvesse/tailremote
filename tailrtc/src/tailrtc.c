@@ -149,6 +149,136 @@ static int offer_video_send_enabled(const tailrtc_sdp_offer_t *offer)
     return (vdir == TAILRTC_DIR_RECVONLY || vdir == TAILRTC_DIR_SENDRECV) ? 1 : 0;
 }
 
+/* ---- M1: STUN server configuration + srflx answer params ---- */
+
+/* Parses one "host", "host:port" or "[v6-literal]:port" token into a server
+ * entry. A missing port defaults to TAILRTC_STUN_DEFAULT_PORT (3478).
+ * Returns 0 on success. */
+static int stun_server_parse_entry(const char *tok, size_t tok_len,
+                                   tailrtc_stun_server_t *out)
+{
+    char tmp[128];
+    if (!tok || !out || tok_len == 0 || tok_len >= sizeof(tmp)) {
+        return -1;
+    memcpy(tmp, tok, tok_len);
+    tmp[tok_len] = '\0';
+
+    const char *host = tmp;
+    uint16_t port = TAILRTC_STUN_DEFAULT_PORT;
+    if (tmp[0] == '[') {
+        char *close = strchr(tmp, ']');
+        if (!close) {
+            return -1;
+        }
+        *close = '\0';
+        host = tmp + 1;
+        if (close[1] == ':') {
+            const char *ps = close + 2;
+            if (ps[0] < '0' || ps[0] > '9') {
+                return -1;
+            }
+            uint32_t v = 0;
+            while (*ps >= '0' && *ps <= '9') {
+                v = v * 10u + (uint32_t)(*ps - '0');
+                if (v > 65535u) {
+                    return -1;
+                }
+                ps++;
+            }
+            port = (uint16_t)v;
+        } else if (close[1] != '\0') {
+            return -1;
+        }
+    } else {
+        char *colon = strrchr(tmp, ':');
+        if (colon) {
+            *colon = '\0';
+            const char *ps = colon + 1;
+            if (ps[0] < '0' || ps[0] > '9') {
+                return -1;
+            }
+            uint32_t v = 0;
+            while (*ps >= '0' && *ps <= '9') {
+                v = v * 10u + (uint32_t)(*ps - '0');
+                if (v > 65535u) {
+                    return -1;
+                }
+                ps++;
+            }
+            port = (uint16_t)v;
+        }
+    }
+    if (host[0] == '\0' || strlen(host) >= sizeof(out->host)) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    memcpy(out->host, host, strlen(host) + 1);
+    out->port = port;
+    return 0;
+}
+
+void tailrtc_set_stun_servers(tailrtc_t *rtc, const char *comma_separated)
+{
+    if (!rtc) {
+        return;
+    }
+    tailrtc_mutex_lock(&rtc->stats_lock);
+    memset(rtc->stun_servers, 0, sizeof(rtc->stun_servers));
+    rtc->stun_server_count = 0;
+    if (comma_separated) {
+        const char *p = comma_separated;
+        while (*p != '\0' && rtc->stun_server_count < TAILRTC_MAX_STUN_SERVERS) {
+            const char *comma = strchr(p, ',');
+            size_t tok_len = comma ? (size_t)(comma - p) : strlen(p);
+            while (tok_len > 0 && (*p == ' ' || *p == '\t')) {
+                p++;
+                tok_len--;
+            }
+            while (tok_len > 0 &&
+                   (p[tok_len - 1] == ' ' || p[tok_len - 1] == '\t')) {
+                tok_len--;
+            }
+            if (tok_len > 0 &&
+                stun_server_parse_entry(p, tok_len,
+                                        &rtc->stun_servers[rtc->stun_server_count]) == 0) {
+                rtc->stun_server_count++;
+            }
+            if (!comma) {
+                break;
+            }
+            p = comma + 1;
+        }
+    }
+    tailrtc_mutex_unlock(&rtc->stats_lock);
+}
+
+/* Formats rtc->srflx_addr into ip_buf (NUL-terminated) and returns it via
+ * *out_ip / *out_port; both stay NULL / 0 when no srflx candidate has been
+ * collected. ip_buf must be >= 48 bytes (IPv6 textual form + NUL). */
+static void fill_answer_srflx(const tailrtc_t *rtc,
+                              char *ip_buf, size_t ip_cap,
+                              const char **out_ip, uint16_t *out_port)
+{
+    *out_ip = NULL;
+    *out_port = 0;
+    if (!rtc->has_srflx || !ip_buf || ip_cap == 0) {
+        return;
+    }
+    if (rtc->srflx_addr.ss_family == AF_INET) {
+        const struct sockaddr_in *sa = (const struct sockaddr_in *)&rtc->srflx_addr;
+        if (inet_ntop(AF_INET, &sa->sin_addr, ip_buf, (socklen_t)ip_cap)) {
+            *out_ip = ip_buf;
+            *out_port = ntohs(sa->sin_port);
+        }
+    } else if (rtc->srflx_addr.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *sa6 = (const struct sockaddr_in6 *)&rtc->srflx_addr;
+        if (inet_ntop(AF_INET6, &sa6->sin6_addr, ip_buf, (socklen_t)ip_cap)) {
+            *out_ip = ip_buf;
+            *out_port = ntohs(sa6->sin6_port);
+        }
+    }
+}
+
 void tailrtc_free_resources(tailrtc_t *rtc)
 {
     tailrtc_srtp_t *srtp = atomic_exchange_explicit(&rtc->srtp, NULL, memory_order_acq_rel);
@@ -254,6 +384,19 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     atomic_init(&rtc->limits_dirty, 0);
 
     tailrtc_bwe_init(&rtc->bwe, rtc->config.min_bitrate_bps, rtc->config.max_bitrate_bps);
+
+    /* M1 default: probe Google's public STUN server so a NATed host on the
+     * bare public internet (no Tailscale) still gets a server-reflexive
+     * (srflx) candidate in the SDP answer. Override/disable with
+     * tailrtc_set_stun_servers() before tailrtc_handle_offer(). */
+    {
+        static const char k_default_stun_servers[] = "stun.l.google.com:19302";
+        if (stun_server_parse_entry(k_default_stun_servers,
+                                    sizeof(k_default_stun_servers) - 1u,
+                                    &rtc->stun_servers[0]) == 0) {
+            rtc->stun_server_count = 1;
+        }
+    }
 
     rtc->dtls = tailrtc_dtls_create();
     if (!rtc->dtls) {
@@ -562,6 +705,19 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
         return -4;
     }
 
+    /* M1: probe the configured STUN servers NOW (the I/O thread has not
+     * started yet) so the answer below can carry a server-reflexive
+     * (srflx) candidate — required for viewers on the bare public internet
+     * to reach a NATed host. Bounded blocking call (~0.6 s + DNS). */
+    char srflx_ip[64];
+    srflx_ip[0] = '\0';
+    const char *ap_srflx_ip = NULL;
+    uint16_t ap_srflx_port = 0;
+    if (tailrtc_stun_probe_for_answer(rtc, 600) == 0) {
+        fill_answer_srflx(rtc, srflx_ip, sizeof(srflx_ip),
+                          &ap_srflx_ip, &ap_srflx_port);
+    }
+
     tailrtc_sdp_answer_params_t ap;
     memset(&ap, 0, sizeof(ap));
     ap.offer = &rtc->offer;
@@ -578,6 +734,8 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
     ap.local_port = rtc->local_port;
     ap.host_ips = host_ips;
     ap.host_ip_count = host_ip_count;
+    ap.srflx_ip = ap_srflx_ip;
+    ap.srflx_port = ap_srflx_port;
 
     if (tailrtc_sdp_generate_answer(&ap, answer_buf, answer_cap) != 0) {
         return -5;
@@ -664,6 +822,12 @@ int tailrtc_renegotiate_offer(tailrtc_t *rtc,
     ap.local_port = rtc->local_port;
     ap.host_ips = host_ips;
     ap.host_ip_count = host_ip_count;
+    /* M1: carry the srflx candidate collected by the I/O thread's periodic
+     * STUN server checks into the renegotiated answer as well. */
+    char srflx_ip[64];
+    srflx_ip[0] = '\0';
+    fill_answer_srflx(rtc, srflx_ip, sizeof(srflx_ip),
+                      &ap.srflx_ip, &ap.srflx_port);
 
     if (tailrtc_sdp_generate_answer(&ap, answer_buf, answer_cap) != 0) {
         return -5;
@@ -737,6 +901,16 @@ void tailrtc_get_stats(tailrtc_t *rtc, tailrtc_stats_t *out)
            sizeof(out->negotiated_profile_level_id));
     memcpy(out->negotiated_fmtp, rtc->negotiated_fmtp,
            sizeof(out->negotiated_fmtp));
+    /* M1: expose srflx collection state for host-side status/debugging */
+    out->has_srflx = rtc->has_srflx ? 1 : 0;
+    out->srflx_port = 0;
+    out->srflx_ip[0] = '\0';
+    if (rtc->has_srflx) {
+        const char *ip = NULL;
+        uint16_t port = 0;
+        (void)fill_answer_srflx(rtc, out->srflx_ip, sizeof(out->srflx_ip), &ip, &port);
+        out->srflx_port = port;
+    }
     tailrtc_mutex_unlock(&rtc->stats_lock);
 }
 
